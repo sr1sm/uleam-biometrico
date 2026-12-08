@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "builds": [
+    { "src": "api/index.py", "use": "@vercel/python" },
+    { "src": "web/static/**", "use": "@vercel/static" }
+  ],
+  "routes": [
+    { "src": "/api/(.*)", "dest": "/api/index.py" },
+    { "src": "/fotos/(.*)", "dest": "/api/index.py" },
+    { "src": "/(styles\\.css|app\\.js|logo\\.jpg)", "dest": "/web/static/$1" },
+    { "src": "/(.*)", "dest": "/web/static/index.html" }
+  ]
+}
