@@ -1,9 +1,12 @@
 import base64
 import hashlib
+import hmac
 import json
 import mimetypes
+import os
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import urllib.parse
@@ -12,14 +15,47 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _SYNC_LOCK = threading.Lock()
-SESSIONS = {}
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "uleam-biometrico-secret-2026").encode("utf-8")
 WEB_DIR = Path(__file__).resolve().parent
 SQL_PATH = WEB_DIR.parent / "Biometrico.sql"
-DB_PATH = WEB_DIR / "biometrico.db"
-SYNC_STATE_PATH = WEB_DIR / ".sql_sync_state.json"
 STATIC_DIR = WEB_DIR / "static"
-FOTOS_DIR = STATIC_DIR / "fotos"
-FACES_PATH = WEB_DIR / "faces.json"
+RUNTIME_DIR = Path("/tmp/uleam_biometrico") if IS_VERCEL else WEB_DIR
+DB_PATH = RUNTIME_DIR / "biometrico.db"
+SYNC_STATE_PATH = RUNTIME_DIR / ".sql_sync_state.json"
+FOTOS_DIR = (RUNTIME_DIR / "fotos") if IS_VERCEL else (STATIC_DIR / "fotos")
+FACES_PATH = RUNTIME_DIR / "faces.json"
+
+
+def _ensure_runtime_files():
+    if not IS_VERCEL:
+        return
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    if not DB_PATH.exists() and (WEB_DIR / "biometrico.db").exists():
+        shutil.copy2(WEB_DIR / "biometrico.db", DB_PATH)
+    if not FACES_PATH.exists() and (WEB_DIR / "faces.json").exists():
+        shutil.copy2(WEB_DIR / "faces.json", FACES_PATH)
+    if not FOTOS_DIR.exists() and (STATIC_DIR / "fotos").exists():
+        shutil.copytree(STATIC_DIR / "fotos", FOTOS_DIR, dirs_exist_ok=True)
+
+
+def _sign_session(user: dict) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps(user, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    sig = hmac.new(SESSION_SECRET, payload.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _verify_session(token: str):
+    if not token or "." not in token:
+        return None
+    payload, sig = token.rsplit(".", 1)
+    expected = hmac.new(SESSION_SECRET, payload.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        return json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
+    except Exception:
+        return None
 
 CATALOG_CONFIG = {
     "area": ("AREA", "IDAREA"),
@@ -144,6 +180,7 @@ def parse_mysql_to_sqlite(sql_text: str):
 
 
 def sync_from_sql(force=False) -> bool:
+    _ensure_runtime_files()
     if not SQL_PATH.exists():
         return False
     with _SYNC_LOCK:
@@ -226,7 +263,7 @@ def _sql_literal(val) -> str:
 
 
 def export_inserts_to_sql(conn):
-    if not SQL_PATH.exists():
+    if IS_VERCEL or not SQL_PATH.exists():
         return
     raw_sql = SQL_PATH.read_text(encoding="utf-8", errors="replace")
     base_sql = raw_sql.split(DATA_MARKER)[0].rstrip()
@@ -292,8 +329,7 @@ class BiometricoHandler(BaseHTTPRequestHandler):
         return morsel.value if morsel else None
 
     def _require_auth(self):
-        tok = self._get_session_token()
-        user = SESSIONS.get(tok) if tok else None
+        user = _verify_session(self._get_session_token())
         if not user:
             self._send_error_json("No autorizado. Inicia sesión como administrador TI.", HTTPStatus.UNAUTHORIZED)
             return None
@@ -322,6 +358,21 @@ class BiometricoHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/"):
             self._handle_api_get(parsed.path, urllib.parse.parse_qs(parsed.query))
             return
+        if parsed.path.startswith("/fotos/"):
+            _ensure_runtime_files()
+            fname = Path(parsed.path).name
+            fp = (FOTOS_DIR / fname)
+            if not fp.is_file():
+                fp = STATIC_DIR / "fotos" / fname
+            if fp.is_file():
+                content = fp.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
         rel = "index.html" if parsed.path in ("/", "") else parsed.path.lstrip("/")
         fp = (STATIC_DIR / rel).resolve()
         if not str(fp).startswith(str(STATIC_DIR.resolve())) or not fp.is_file():
@@ -348,7 +399,7 @@ class BiometricoHandler(BaseHTTPRequestHandler):
 
     def _handle_api_get(self, path, query):
         if path == "/api/auth/me":
-            user = SESSIONS.get(self._get_session_token())
+            user = _verify_session(self._get_session_token())
             if not user:
                 return self._send_json({"authenticated": False}, HTTPStatus.UNAUTHORIZED)
             return self._send_json({"authenticated": True, "user": user})
@@ -428,6 +479,7 @@ class BiometricoHandler(BaseHTTPRequestHandler):
                 return self._send_json(_safe_query(conn, "SELECT r.*, p.NOMBREPERSONA, p.APELLIDOPERSONA, c.NOMBRECARRERA FROM REPORTE_MENSUAL r LEFT JOIN PERSONA p ON p.CIPERSONA = r.CIPERSONA LEFT JOIN CARRERA c ON c.IDCARRERA = p.IDCARRERA ORDER BY r.NROREPORTE DESC"))
 
             if path == "/api/faces":
+                _ensure_runtime_files()
                 if FACES_PATH.exists():
                     try:
                         return self._send_json(json.loads(FACES_PATH.read_text(encoding="utf-8")))
@@ -463,9 +515,6 @@ class BiometricoHandler(BaseHTTPRequestHandler):
 
     def _handle_api_write(self, method, path):
         if path == "/api/auth/logout" and method == "POST":
-            tok = self._get_session_token()
-            if tok:
-                SESSIONS.pop(tok, None)
             return self._send_json({"ok": True}, extra_headers=[("Set-Cookie", "biometrico_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax")])
 
         if path == "/api/auth/login" and method == "POST":
@@ -499,13 +548,12 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             if not valid:
                 return self._send_error_json("Cédula o contraseña incorrecta", HTTPStatus.UNAUTHORIZED)
 
-            token = secrets.token_urlsafe(32)
             user = {
                 "CIPERSONA": row["CIPERSONA"],
                 "NOMBREADMIN": row["NOMBREADMIN"] or "Administrador TI",
                 "CARGO": row["CARGO"] or "TI",
             }
-            SESSIONS[token] = user
+            token = _sign_session(user)
             return self._send_json(
                 {"ok": True, "user": user},
                 extra_headers=[("Set-Cookie", f"biometrico_session={token}; HttpOnly; Path=/; SameSite=Lax")],
