@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+*.db.tmp
+web/.sql_sync_state.json
