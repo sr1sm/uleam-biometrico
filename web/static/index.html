@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gestión Biométrica Universitaria — BiometricoBD</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+</head>
+<body>
+  <!-- PANTALLA LOGIN ADMINISTRADORES TI -->
+  <div id="login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="login-header">
+        <div class="brand-badge" style="width:54px;height:54px;"><img src="/logo.jpg" alt="ULEAM" /></div>
+        <div>
+          <h2>ULEAM BIOMÉTRICO</h2>
+        </div>
+      </div>
+      <form id="login-form">
+        <div class="form-field">
+          <label for="login-ci">Usuario</label>
+          <input type="text" id="login-ci" placeholder="Ingresa tu usuario" required autocomplete="username" />
+        </div>
+        <div class="form-field" style="margin-top:12px;">
+          <label for="login-pwd">Contraseña</label>
+          <input type="password" id="login-pwd" placeholder="••••••••" required autocomplete="current-password" />
+        </div>
+        <div id="login-error" class="login-error hidden"></div>
+        <button type="submit" class="btn btn-primary" style="width:100%;margin-top:16px;padding:11px;">
+          Iniciar Sesión
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div class="app-shell hidden" id="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge" id="brand-badge"><img src="/logo.jpg" alt="ULEAM" /></div>
+        <div>
+          <h1>ULEAM BIOMETRICO</h1>
+          <span>Control Universitario de Ingresos</span>
+        </div>
+      </div>
+
+      <nav class="nav-menu">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-dot"></span> Panel Principal
+        </button>
+        <button class="nav-item" data-view="personas">
+          <span class="nav-dot"></span> Personas y Credenciales
+        </button>
+        <button class="nav-item" data-view="biometricos">
+          <span class="nav-dot"></span> Equipos Biométricos
+        </button>
+        <button class="nav-item" data-view="accesos">
+          <span class="nav-dot"></span> Registro de Accesos
+        </button>
+        <button class="nav-item" data-view="reportes">
+          <span class="nav-dot"></span> Reportes Mensuales
+        </button>
+        <button class="nav-item" data-view="catalogos">
+          <span class="nav-dot"></span> Catálogos Académicos
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="admin-pill">
+          <strong id="admin-name">Administrador TI</strong>
+          <small id="admin-cargo">TI</small>
+        </div>
+        <button class="btn-logout" id="btn-logout">Cerrar Sesión</button>
+        <div class="db-pill" style="margin-top:10px;">
+          <span class="status-online"></span>
+          <span>Sync con Biometrico.sql</span>
+        </div>
+        <small id="sidebar-table-count">Tablas sincronizadas</small>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h2 id="view-title">Panel Principal</h2>
+          <p id="view-subtitle">Resumen general del sistema biométrico universitario</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-primary" id="btn-primary-action" style="display:none;">+ Nuevo Registro</button>
+          <button class="btn btn-danger" id="btn-topbar-logout">Cerrar Sesión</button>
+        </div>
+      </header>
+
+      <div id="toast-container" class="toast-container"></div>
+
+      <!-- DASHBOARD -->
+      <section id="view-dashboard" class="view active">
+        <div class="kpi-grid" id="dashboard-kpis"></div>
+
+        <div class="dashboard-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3>Estado de Dispositivos Biométricos</h3>
+            </div>
+            <div id="chart-estados" class="bar-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Tecnologías Biométricas</h3>
+            </div>
+            <div id="chart-tipos" class="bar-list"></div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <h3>Últimos Registros Biométricos </h3>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>CI Persona</th>
+                  <th>Nombre Completo</th>
+                  <th>Equipo</th>
+                  <th>Tipo</th>
+                  <th>Punto de Acceso</th>
+                  <th>Fecha y Hora</th>
+                </tr>
+              </thead>
+              <tbody id="dashboard-ultimos-accesos"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- PERSONAS -->
+      <section id="view-personas" class="view">
+        <div class="card">
+          <div class="toolbar">
+            <input type="search" id="search-personas" class="search-input" placeholder="Buscar por CI, nombre, correo o carrera..." />
+            <span class="muted" id="personas-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Foto</th>
+                  <th>CI</th>
+                  <th>Nombre y Apellido</th>
+                  <th>Rol</th>
+                  <th>Carrera</th>
+                  <th>Extensión</th>
+                  <th>Correo</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-personas"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- BIOMETRICOS -->
+      <section id="view-biometricos" class="view">
+        <div class="card">
+          <div class="card-header">
+            <h3>Dispositivos Biométricos Instalados</h3>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID Biométrico</th>
+                  <th>Tipo de Biométrico</th>
+                  <th>Descripción Técnica</th>
+                  <th>Estado Actual</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-biometricos"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ACCESOS -->
+      <section id="view-accesos" class="view">
+        <div class="card">
+          <div class="toolbar">
+            <h3 style="margin:0;">Detalles de Acceso Biométrico</h3>
+            <button class="btn btn-primary" id="btn-face-checkin">Escanear Rostro (Cámara)</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>CI Persona</th>
+                  <th>Persona</th>
+                  <th>Equipo Biométrico</th>
+                  <th>Punto de Acceso</th>
+                  <th>Fecha y Hora</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-accesos"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- REPORTES -->
+      <section id="view-reportes" class="view">
+        <div class="card">
+          <div class="toolbar">
+            <h3 style="margin:0;">Reportes Mensuales de Asistencia y Acceso</h3>
+            <button class="btn btn-secondary" id="btn-export-csv">Exportar CSV</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Nro. Reporte</th>
+                  <th>CI Persona</th>
+                  <th>Persona</th>
+                  <th>Carrera</th>
+                  <th>Fecha Reporte</th>
+                  <th>Total Accesos</th>
+                  <th>Observaciones</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-reportes"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- CATALOGOS -->
+      <section id="view-catalogos" class="view">
+        <div class="tabs" id="catalog-tabs"></div>
+        <div class="card mt-16">
+          <div class="toolbar">
+            <h3 id="catalog-title" style="margin:0;">Catálogo</h3>
+            <button class="btn btn-primary" id="btn-add-catalog">+ Agregar</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead id="thead-catalog"></thead>
+              <tbody id="tbody-catalog"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- MODAL -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modal-title">Formulario</h3>
+        <button class="modal-close" id="modal-close">&times;</button>
+      </div>
+      <form id="modal-form">
+        <div id="modal-fields" class="form-grid"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="modal-cancel">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL CAMARA / RECONOCIMIENTO FACIAL -->
+  <div id="cam-backdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="cam-title">Control Biométrico por Cámara</h3>
+        <button class="modal-close" id="cam-close">&times;</button>
+      </div>
+      <div class="cam-body">
+        <div id="cam-access-opts" class="form-grid" style="padding:0 0 12px;">
+          <div class="form-field">
+            <label>Equipo Biométrico</label>
+            <select id="cam-bio"></select>
+          </div>
+          <div class="form-field">
+            <label>Punto de Acceso</label>
+            <select id="cam-punto"></select>
+          </div>
+        </div>
+        <div class="cam-video-wrap">
+          <video id="cam-video" autoplay playsinline muted></video>
+          <canvas id="cam-canvas" hidden></canvas>
+        </div>
+        <div id="cam-status" class="cam-status">Iniciando cámara...</div>
+      </div>
+      <div class="modal-footer">
+        <label class="btn btn-secondary" id="cam-upload-label" style="display:none; cursor:pointer;">
+          Subir Foto <input type="file" id="cam-file" accept="image/*" hidden />
+        </label>
+        <button type="button" class="btn btn-secondary" id="cam-cancel">Cerrar</button>
+        <button type="button" class="btn btn-primary" id="cam-action">Capturar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
