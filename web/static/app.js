@@ -15,7 +15,7 @@ const VIEW_META = {
   personas: { title: "Personas y Credenciales", sub: "Gestión de estudiantes, docentes, administrativos y credenciales", actionLabel: "+ Nueva Persona" },
   biometricos: { title: "Equipos Biométricos", sub: "Inventario, tipo de sensor y estado operativo de dispositivos", actionLabel: "+ Nuevo Equipo" },
   accesos: { title: "Registro de Accesos", sub: "Control de marcaciones", actionLabel: "+ Registrar Acceso" },
-  reportes: { title: "Reportes Mensuales", sub: "Consolidado mensual de asistencias y observaciones", actionLabel: "+ Nuevo Reporte" },
+  reportes: { title: "Reportes Mensuales", sub: "Consolidado general automático (día 1 de cada mes) y generación manual", actionLabel: "+ Generar Reporte" },
   catalogos: { title: "Catálogos Académicos y Sistema", sub: "Administración de áreas, carreras, roles, semestres, puntos de acceso y credenciales", actionLabel: "+ Nuevo Ítem" },
 };
 
@@ -212,21 +212,22 @@ function renderAccesos() {
 }
 
 function renderReportes() {
-  document.getElementById("tbody-reportes").innerHTML = state.reportes.map((r) => `
-    <tr>
-      <td><strong>#${esc(r.NROREPORTE)}</strong></td>
-      <td><code>${esc(r.CIPERSONA)}</code></td>
-      <td>${esc(r.NOMBREPERSONAACCESO || `${r.NOMBREPERSONA || ""} ${r.APELLIDOPERSONA || ""}`)}</td>
-      <td>${esc(r.NOMBRECARRERA || "-")}</td>
-      <td>${esc(r.FECHAREPORTE)}</td>
-      <td><span class="badge badge-info">${esc(r.TOTALACCESOS)}</span></td>
-      <td>${esc(r.OBSERVACIONESREPORTE)}</td>
-      <td>
-        <button class="btn btn-secondary btn-sm" onclick="editReporte(${r.NROREPORTE})">Editar</button>
-        <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/reportes/${r.NROREPORTE}')">Eliminar</button>
-      </td>
-    </tr>
-  `).join("");
+  document.getElementById("tbody-reportes").innerHTML = state.reportes.length
+    ? state.reportes.map((r) => `
+      <tr>
+        <td><strong>#${esc(r.NROREPORTE)}</strong></td>
+        <td><code>${esc(r.PERIODO || "-")}</code></td>
+        <td><span class="badge ${r.TIPO === "AUTOMATICO" ? "badge-success" : "badge-info"}">${esc(r.TIPO || "MANUAL")}</span></td>
+        <td>${esc(r.NOMBREPERSONAACCESO || "Todos")}</td>
+        <td>${esc(r.FECHAREPORTE)}</td>
+        <td><span class="badge badge-info">${esc(r.TOTALACCESOS)}</span></td>
+        <td>${esc(r.OBSERVACIONESREPORTE)}</td>
+        <td>
+          <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/reportes/${r.NROREPORTE}')">Eliminar</button>
+        </td>
+      </tr>
+    `).join("")
+    : `<tr><td colspan="8" class="muted">Sin reportes generados aún.</td></tr>`;
 }
 
 function renderCatalogTabs() {
@@ -292,14 +293,25 @@ document.getElementById("btn-primary-action").addEventListener("click", () => {
   if (state.view === "personas") openPersonaModal();
   else if (state.view === "biometricos") openBiometricoModal();
   else if (state.view === "accesos") openAccesoModal();
-  else if (state.view === "reportes") openReporteModal();
+  else if (state.view === "reportes") generarReporteManual();
   else if (state.view === "catalogos") openCatalogModal(state.catalogTab);
 });
 
+async function generarReporteManual() {
+  try {
+    await api("/api/reportes/generar", { method: "POST", body: JSON.stringify({}) });
+    toast("Reporte consolidado generado");
+    await loadAll();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+document.getElementById("btn-generar-reporte").addEventListener("click", generarReporteManual);
 document.getElementById("btn-add-catalog").addEventListener("click", () => openCatalogModal(state.catalogTab));
 
 document.getElementById("btn-export-csv").addEventListener("click", () => {
-  const headers = ["NROREPORTE", "CIPERSONA", "NOMBREPERSONAACCESO", "FECHAREPORTE", "TOTALACCESOS", "OBSERVACIONESREPORTE"];
+  const headers = ["NROREPORTE", "PERIODO", "TIPO", "NOMBREPERSONAACCESO", "FECHAREPORTE", "TOTALACCESOS", "OBSERVACIONESREPORTE"];
   const lines = [headers.join(",")].concat(
     state.reportes.map((r) => headers.map((h) => `"${String(r[h] ?? "").replace(/"/g, '""')}"`).join(","))
   );
