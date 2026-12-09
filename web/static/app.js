@@ -15,7 +15,7 @@ const VIEW_META = {
   personas: { title: "Personas y Credenciales", sub: "Gestión de estudiantes, docentes, administrativos y credenciales", actionLabel: "+ Nueva Persona" },
   biometricos: { title: "Equipos Biométricos", sub: "Inventario, tipo de sensor y estado operativo de dispositivos", actionLabel: "+ Nuevo Equipo" },
   accesos: { title: "Registro de Accesos", sub: "Control de marcaciones", actionLabel: "+ Registrar Acceso" },
-  reportes: { title: "Reportes Mensuales", sub: "Consolidado general automático (día 1 de cada mes) y generación manual", actionLabel: "+ Generar Reporte" },
+  reportes: { title: "Reportes Mensuales", sub: "Consolidado general automático (día 1 de cada mes) y generación manual", actionLabel: null },
   catalogos: { title: "Catálogos Académicos y Sistema", sub: "Administración de áreas, carreras, roles, semestres, puntos de acceso y credenciales", actionLabel: "+ Nuevo Ítem" },
 };
 
@@ -223,6 +223,7 @@ function renderReportes() {
         <td><span class="badge badge-info">${esc(r.TOTALACCESOS)}</span></td>
         <td>${esc(r.OBSERVACIONESREPORTE)}</td>
         <td>
+          <button class="btn btn-secondary btn-sm" onclick="exportReporteCsv(${r.NROREPORTE})">Exportar CSV</button>
           <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/reportes/${r.NROREPORTE}')">Eliminar</button>
         </td>
       </tr>
@@ -310,17 +311,24 @@ async function generarReporteManual() {
 document.getElementById("btn-generar-reporte").addEventListener("click", generarReporteManual);
 document.getElementById("btn-add-catalog").addEventListener("click", () => openCatalogModal(state.catalogTab));
 
-document.getElementById("btn-export-csv").addEventListener("click", () => {
-  const headers = ["NROREPORTE", "PERIODO", "TIPO", "NOMBREPERSONAACCESO", "FECHAREPORTE", "TOTALACCESOS", "OBSERVACIONESREPORTE"];
-  const lines = [headers.join(",")].concat(
-    state.reportes.map((r) => headers.map((h) => `"${String(r[h] ?? "").replace(/"/g, '""')}"`).join(","))
-  );
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "reporte_mensual_biometrico.csv";
-  a.click();
-});
+window.exportReporteCsv = (nro) => {
+  const r = state.reportes.find((x) => x.NROREPORTE === nro);
+  if (!r) return;
+  const rows = [
+    ["REPORTE", `#${r.NROREPORTE}`, "PERIODO", r.PERIODO || "", "TIPO", r.TIPO || "", "FECHA", r.FECHAREPORTE || "", "TOTAL_ACCESOS", r.TOTALACCESOS ?? 0],
+    [],
+    ["IDDETALLE", "CIPERSONA", "PERSONA", "EQUIPO", "PUNTO_ACCESO", "FECHA"],
+    ...state.accesos
+      .filter((a) => !r.FECHAREPORTE || !a.FECHA || a.FECHA <= r.FECHAREPORTE)
+      .map((a) => [a.IDDETALLE, a.CIPERSONA, `${a.NOMBREPERSONA || ""} ${a.APELLIDOPERSONA || ""}`.trim(), a.IDBIOMETRICO, a.NOMBREPACCESO || a.IDPACCESO, a.FECHA]),
+  ];
+  const csv = rows.map((cols) => cols.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `reporte_${r.NROREPORTE}_${r.PERIODO || "consolidado"}.csv`;
+  link.click();
+};
 
 window.deleteItem = async (url) => {
   if (!confirm("¿Seguro que deseas eliminar este registro?")) return;
