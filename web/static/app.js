@@ -15,7 +15,7 @@ const VIEW_META = {
   personas: { title: "Personas y Credenciales", sub: "Gestión de estudiantes, docentes, administrativos y credenciales", actionLabel: "+ Nueva Persona" },
   biometricos: { title: "Equipos Biométricos", sub: "Inventario, tipo de sensor y estado operativo de dispositivos", actionLabel: "+ Nuevo Equipo" },
   accesos: { title: "Registro de Accesos", sub: "Control de marcaciones", actionLabel: "+ Registrar Acceso" },
-  reportes: { title: "Reportes Mensuales", sub: "Consolidado general automático (día 1 de cada mes) y generación manual", actionLabel: null },
+  reportes: { title: "Reportes Mensuales", sub: "", actionLabel: null },
   catalogos: { title: "Catálogos Académicos y Sistema", sub: "Administración de áreas, carreras, roles, semestres, puntos de acceso y credenciales", actionLabel: "+ Nuevo Ítem" },
 };
 
