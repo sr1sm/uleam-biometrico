@@ -906,7 +906,8 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
 
-            if not row or (row["ACTIVO"] is not None and int(row["ACTIVO"]) != 1):
+            is_active = row and (row["ACTIVO"] is None or str(row["ACTIVO"]).strip().upper() in ("1", "SI", "SÍ", "TRUE"))
+            if not is_active:
                 return self._send_error_json("Credenciales inválidas o usuario inactivo", HTTPStatus.UNAUTHORIZED)
 
             stored = str(row["CONTRASENA"] or "")
