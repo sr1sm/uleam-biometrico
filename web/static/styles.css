@@ -296,7 +296,13 @@ body {
 
 .muted { color: var(--muted); font-size: 13px; }
 
-.table-wrap { overflow-x: auto; }
+.table-wrap {
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 460px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
 
 table {
   width: 100%;
@@ -317,6 +323,9 @@ th {
   letter-spacing: 0.3px;
   color: var(--muted);
   background: #f8fafc;
+  position: sticky;
+  top: 0;
+  z-index: 2;
 }
 
 tbody tr:hover { background: #f8fafc; }
