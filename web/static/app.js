@@ -29,7 +29,7 @@ const CATALOG_META = {
   estado_biometrico: { label: "Estados de Biométrico", pk: "IDESTADO", cols: ["IDESTADO", "NOMBREESTADO", "DESCRIPCION"], headers: ["ID Estado", "Estado", "Descripción"] },
   punto_de_acceso: { label: "Puntos de Acceso", pk: "IDPACCESO", cols: ["IDPACCESO", "NOMBREPACCESO", "DESCRIPCION"], headers: ["ID Punto", "Nombre", "Descripción"] },
   credencial_biometrica: { label: "Credenciales Biométricas", pk: "IDCREDENCIAL", cols: ["IDCREDENCIAL", "NOMBREPERSONAASIGNADA"], headers: ["ID Credencial", "Persona Asignada"] },
-  usuario_ti: { label: "Administradores TI", pk: "CIPERSONA", cols: ["CIPERSONA", "CONTRASENA", "NOMBREADMIN", "CARGO", "ACTIVO"], headers: ["Cédula", "Contraseña", "Nombre", "Cargo", "Activo (1/0)"] },
+  usuario_ti: { label: "Administradores TI", pk: "CIPERSONA", cols: ["CIPERSONA", "CONTRASENA", "NOMBREADMIN", "CARGO", "ACTIVO"], headers: ["Usuario", "Contraseña", "Nombre", "Cargo", "Activo"] },
 };
 
 const SCHEMA_TABLES = [
@@ -255,7 +255,13 @@ function renderCatalogTable() {
   document.getElementById("thead-catalog").innerHTML = `<tr>${meta.headers.map((h) => `<th>${h}</th>`).join("")}<th>Acciones</th></tr>`;
   document.getElementById("tbody-catalog").innerHTML = rows.map((row) => `
     <tr>
-      ${meta.cols.map((c) => `<td>${esc(row[c])}</td>`).join("")}
+      ${meta.cols.map((c) => {
+        if (key === "usuario_ti" && c === "ACTIVO") {
+          const isYes = String(row[c]) === "1" || String(row[c] || "").toUpperCase() === "SI";
+          return `<td><span class="badge ${isYes ? "badge-success" : "badge-danger"}">${isYes ? "Sí" : "No"}</span></td>`;
+        }
+        return `<td>${esc(row[c])}</td>`;
+      }).join("")}
       <td>
         <button class="btn btn-secondary btn-sm" onclick="editCatalog('${key}', '${esc(row[meta.pk])}')">Editar</button>
         <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/catalogos/${key}/${encodeURIComponent(row[meta.pk])}')">Eliminar</button>
@@ -494,6 +500,9 @@ function openCatalogModal(key, existing = null) {
   const fields = meta.cols.map((col, idx) => {
     if (key === "carrera" && col === "IDAREA") {
       return { name: col, label: meta.headers[idx], type: "select", required: true, options: opts(state.catalogs.area, "IDAREA", "NOMBREAREA") };
+    }
+    if (key === "usuario_ti" && col === "ACTIVO") {
+      return { name: col, label: "Activo", type: "select", required: true, default: "1", options: [{ value: "1", label: "Sí" }, { value: "0", label: "No" }] };
     }
     return {
       name: col,
