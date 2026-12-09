@@ -691,14 +691,29 @@ async function openFaceCheckin() {
         statusEl.textContent = `Coincidencia: ${nombre} (${sim}%) — Registrando acceso...`;
 
         const now = localNow();
+        const bioId = document.getElementById("cam-bio").value || null;
+        const puntoId = document.getElementById("cam-punto").value || null;
         await api("/api/accesos", {
           method: "POST",
           body: JSON.stringify({
             CIPERSONA: bestCi,
-            IDBIOMETRICO: document.getElementById("cam-bio").value || null,
-            IDPACCESO: document.getElementById("cam-punto").value || null,
+            IDBIOMETRICO: bioId,
+            IDPACCESO: puntoId,
             FECHA: now,
           }),
+        });
+        const bioObj = state.biometricos.find((b) => b.IDBIOMETRICO === bioId);
+        const puntoObj = (state.catalogs.punto_de_acceso || []).find((p) => p.IDPACCESO === puntoId);
+        state.accesos.unshift({
+          IDDETALLE: Date.now(),
+          CIPERSONA: bestCi,
+          NOMBREPERSONA: persona?.NOMBREPERSONA || "",
+          APELLIDOPERSONA: persona?.APELLIDOPERSONA || "",
+          IDBIOMETRICO: bioId,
+          NOMBRETBIOMETRICO: bioObj?.NOMBRETBIOMETRICO || "",
+          IDPACCESO: puntoId,
+          NOMBREPACCESO: puntoObj?.NOMBREPACCESO || "",
+          FECHA: now,
         });
         toast(`Acceso registrado automáticamente: ${nombre}`);
         setTimeout(async () => {
