@@ -10,5 +10,8 @@
     { "src": "/favicon\\.ico", "dest": "/web/static/logo.jpg" },
     { "src": "/(styles\\.css|app\\.js|logo\\.jpg)", "dest": "/web/static/$1" },
     { "src": "/(.*)", "dest": "/web/static/index.html" }
+  ],
+  "crons": [
+    { "path": "/api/reportes/auto", "schedule": "0 5 1 * *" }
   ]
 }
