@@ -10,12 +10,16 @@ import shutil
 import sqlite3
 import threading
 import urllib.parse
+import urllib.request
 from http import HTTPStatus, cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _SYNC_LOCK = threading.Lock()
 IS_VERCEL = bool(os.environ.get("VERCEL"))
+TURSO_URL = os.environ.get("TURSO_DATABASE_URL", "").strip()
+TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+IS_TURSO = bool(TURSO_URL and TURSO_TOKEN)
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "uleam-biometrico-secret-2026").encode("utf-8")
 WEB_DIR = Path(__file__).resolve().parent
 SQL_PATH = WEB_DIR.parent / "Biometrico.sql"
@@ -179,7 +183,150 @@ def parse_mysql_to_sqlite(sql_text: str):
     return order, ddls, inserts
 
 
+class TursoRow(dict):
+    def __init__(self, cols, values):
+        super().__init__(zip(cols, values))
+        self._vals = values
+
+    def __getitem__(self, key):
+        return self._vals[key] if isinstance(key, int) else super().__getitem__(key)
+
+
+class TursoCursor:
+    def __init__(self, cols=None, rows=None):
+        self.description = [(c,) for c in (cols or [])]
+        self._rows = [TursoRow(cols, r) for r in (rows or [])]
+        self._idx = 0
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        if self._idx >= len(self._rows):
+            return None
+        row = self._rows[self._idx]
+        self._idx += 1
+        return row
+
+
+class TursoConnection:
+    def __init__(self, url: str, token: str):
+        self.endpoint = url.replace("libsql://", "https://").rstrip("/") + "/v2/pipeline"
+        self.token = token
+
+    @staticmethod
+    def _encode_arg(v):
+        if v is None:
+            return {"type": "null"}
+        if isinstance(v, bool):
+            return {"type": "integer", "value": "1" if v else "0"}
+        if isinstance(v, int):
+            return {"type": "integer", "value": str(v)}
+        if isinstance(v, float):
+            return {"type": "float", "value": v}
+        return {"type": "text", "value": str(v)}
+
+    @staticmethod
+    def _decode_val(cell):
+        t = cell.get("type")
+        if t == "null":
+            return None
+        if t == "integer":
+            return int(cell["value"])
+        if t == "float":
+            return float(cell["value"])
+        return cell.get("value")
+
+    def _pipeline(self, stmts):
+        reqs = [{"type": "execute", "stmt": s} for s in stmts] + [{"type": "close"}]
+        req = urllib.request.Request(
+            self.endpoint,
+            data=json.dumps({"requests": reqs}).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        out = []
+        for res in data.get("results", []):
+            if res.get("type") == "error":
+                msg = res.get("error", {}).get("message", "Error Turso")
+                if any(k in msg.upper() for k in ("UNIQUE", "FOREIGN KEY", "CONSTRAINT")):
+                    raise sqlite3.IntegrityError(msg)
+                raise sqlite3.OperationalError(msg)
+            if res.get("type") == "ok" and res.get("response", {}).get("type") == "execute":
+                r = res["response"]["result"]
+                cols = [c["name"] for c in r.get("cols", [])]
+                rows = [[self._decode_val(c) for c in row] for row in r.get("rows", [])]
+                out.append(TursoCursor(cols, rows))
+        return out
+
+    def execute(self, sql, params=()):
+        stmt = {"sql": sql}
+        if params:
+            stmt["args"] = [self._encode_arg(p) for p in params]
+        return self._pipeline([stmt])[0]
+
+    def executemany(self, sql, seq):
+        stmts = [{"sql": sql, "args": [self._encode_arg(p) for p in params]} for params in seq]
+        if stmts:
+            self._pipeline(stmts)
+
+    def commit(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def _sync_turso(force=False) -> bool:
+    if not SQL_PATH.exists():
+        return False
+    conn = TursoConnection(TURSO_URL, TURSO_TOKEN)
+    raw_bytes = SQL_PATH.read_bytes()
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+    conn.execute("CREATE TABLE IF NOT EXISTS _META_SYNC (ID INTEGER PRIMARY KEY, SHA256 TEXT);")
+    conn.execute("CREATE TABLE IF NOT EXISTS _BIOMETRIC_FACES (CIPERSONA TEXT PRIMARY KEY, PHOTO_B64 TEXT, DESCRIPTOR TEXT);")
+    row = conn.execute("SELECT SHA256 FROM _META_SYNC WHERE ID=1").fetchone()
+    if not force and row and row[0] == sha:
+        return False
+
+    sql_text = raw_bytes.decode("utf-8", errors="replace")
+    order, ddls, inserts = parse_mysql_to_sqlite(sql_text)
+    if not ddls:
+        return False
+
+    stmts = [{"sql": "PRAGMA foreign_keys = OFF;"}]
+    for tname in order:
+        stmts.append({"sql": f"DROP TABLE IF EXISTS {tname};"})
+    for ddl in ddls:
+        stmts.append({"sql": ddl})
+    for ins in inserts:
+        stmts.append({"sql": ins})
+    stmts.append({"sql": "INSERT OR REPLACE INTO _META_SYNC (ID, SHA256) VALUES (1, ?);", "args": [TursoConnection._encode_arg(sha)]})
+    conn._pipeline(stmts)
+
+    # Seed initial bundled faces if _BIOMETRIC_FACES is empty
+    cnt = conn.execute("SELECT COUNT(*) FROM _BIOMETRIC_FACES").fetchone()[0]
+    if cnt == 0 and (WEB_DIR / "faces.json").exists():
+        faces = json.loads((WEB_DIR / "faces.json").read_text(encoding="utf-8"))
+        for ci, info in faces.items():
+            fp = STATIC_DIR / "fotos" / f"{ci}.jpg"
+            b64 = base64.b64encode(fp.read_bytes()).decode("ascii") if fp.is_file() else ""
+            conn.execute(
+                "INSERT OR REPLACE INTO _BIOMETRIC_FACES (CIPERSONA, PHOTO_B64, DESCRIPTOR) VALUES (?, ?, ?)",
+                (ci, b64, json.dumps(info.get("descriptor") or [])),
+            )
+    return True
+
+
 def sync_from_sql(force=False) -> bool:
+    if IS_TURSO:
+        with _SYNC_LOCK:
+            return _sync_turso(force=force)
     _ensure_runtime_files()
     if not SQL_PATH.exists():
         return False
@@ -263,7 +410,7 @@ def _sql_literal(val) -> str:
 
 
 def export_inserts_to_sql(conn):
-    if IS_VERCEL or not SQL_PATH.exists():
+    if IS_VERCEL or IS_TURSO or not SQL_PATH.exists():
         return
     raw_sql = SQL_PATH.read_text(encoding="utf-8", errors="replace")
     base_sql = raw_sql.split(DATA_MARKER)[0].rstrip()
@@ -291,6 +438,8 @@ def export_inserts_to_sql(conn):
 
 def get_connection():
     sync_from_sql()
+    if IS_TURSO:
+        return TursoConnection(TURSO_URL, TURSO_TOKEN)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -359,13 +508,22 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             self._handle_api_get(parsed.path, urllib.parse.parse_qs(parsed.query))
             return
         if parsed.path.startswith("/fotos/"):
-            _ensure_runtime_files()
             fname = Path(parsed.path).name
-            fp = (FOTOS_DIR / fname)
-            if not fp.is_file():
-                fp = STATIC_DIR / "fotos" / fname
-            if fp.is_file():
-                content = fp.read_bytes()
+            content = None
+            if IS_TURSO:
+                ci = Path(fname).stem
+                conn = get_connection()
+                row = conn.execute("SELECT PHOTO_B64 FROM _BIOMETRIC_FACES WHERE CIPERSONA=?", (ci,)).fetchone()
+                if row and row[0]:
+                    content = base64.b64decode(row[0])
+            if content is None:
+                _ensure_runtime_files()
+                fp = (FOTOS_DIR / fname)
+                if not fp.is_file():
+                    fp = STATIC_DIR / "fotos" / fname
+                if fp.is_file():
+                    content = fp.read_bytes()
+            if content is not None:
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(content)))
@@ -407,7 +565,7 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             return
         conn = get_connection()
         try:
-            existing = {r[0].upper() for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+            existing = {r[0].upper() for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\'")}
 
             if path == "/api/schema":
                 tables = []
@@ -479,6 +637,12 @@ class BiometricoHandler(BaseHTTPRequestHandler):
                 return self._send_json(_safe_query(conn, "SELECT r.*, p.NOMBREPERSONA, p.APELLIDOPERSONA, c.NOMBRECARRERA FROM REPORTE_MENSUAL r LEFT JOIN PERSONA p ON p.CIPERSONA = r.CIPERSONA LEFT JOIN CARRERA c ON c.IDCARRERA = p.IDCARRERA ORDER BY r.NROREPORTE DESC"))
 
             if path == "/api/faces":
+                if IS_TURSO:
+                    rows = conn.execute("SELECT CIPERSONA, DESCRIPTOR FROM _BIOMETRIC_FACES").fetchall()
+                    out = {}
+                    for r in rows:
+                        out[r[0]] = {"photo": f"/fotos/{r[0]}.jpg", "descriptor": json.loads(r[1] or "[]")}
+                    return self._send_json(out)
                 _ensure_runtime_files()
                 if FACES_PATH.exists():
                     try:
@@ -570,14 +734,22 @@ class BiometricoHandler(BaseHTTPRequestHandler):
                 ci = re.sub(r"[^a-zA-Z0-9_-]", "", str(data.get("CIPERSONA", "")))
                 if not ci:
                     return self._send_error_json("CIPERSONA obligatorio")
-                FOTOS_DIR.mkdir(parents=True, exist_ok=True)
                 img_data = data.get("image", "")
                 if "," in img_data:
                     img_data = img_data.split(",", 1)[1]
-                (FOTOS_DIR / f"{ci}.jpg").write_bytes(base64.b64decode(img_data))
-                faces = json.loads(FACES_PATH.read_text(encoding="utf-8")) if FACES_PATH.exists() else {}
-                faces[ci] = {"photo": f"/fotos/{ci}.jpg", "descriptor": data.get("descriptor") or []}
-                FACES_PATH.write_text(json.dumps(faces), encoding="utf-8")
+                desc = data.get("descriptor") or []
+                if IS_TURSO:
+                    conn = get_connection()
+                    conn.execute(
+                        "INSERT OR REPLACE INTO _BIOMETRIC_FACES (CIPERSONA, PHOTO_B64, DESCRIPTOR) VALUES (?, ?, ?)",
+                        (ci, img_data, json.dumps(desc)),
+                    )
+                else:
+                    FOTOS_DIR.mkdir(parents=True, exist_ok=True)
+                    (FOTOS_DIR / f"{ci}.jpg").write_bytes(base64.b64decode(img_data))
+                    faces = json.loads(FACES_PATH.read_text(encoding="utf-8")) if FACES_PATH.exists() else {}
+                    faces[ci] = {"photo": f"/fotos/{ci}.jpg", "descriptor": desc}
+                    FACES_PATH.write_text(json.dumps(faces), encoding="utf-8")
                 return self._send_json({"ok": True, "photo": f"/fotos/{ci}.jpg"})
             except Exception as exc:
                 return self._send_error_json(str(exc))
