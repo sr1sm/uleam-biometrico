@@ -201,6 +201,9 @@ class TursoCursor:
     def fetchall(self):
         return self._rows
 
+    def __iter__(self):
+        return iter(self._rows)
+
     def fetchone(self):
         if self._idx >= len(self._rows):
             return None
@@ -663,6 +666,8 @@ class BiometricoHandler(BaseHTTPRequestHandler):
                 return self._send_json(bundle)
 
             self._send_error_json("Ruta API no encontrada", HTTPStatus.NOT_FOUND)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
         finally:
             conn.close()
 
@@ -791,6 +796,8 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             self._send_error_json(f"Error de integridad referencial o clave duplicada: {exc}", HTTPStatus.CONFLICT)
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
         finally:
             conn.close()
 
@@ -833,6 +840,8 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True})
         except sqlite3.IntegrityError as exc:
             self._send_error_json(f"No se puede eliminar porque está referenciado en otra tabla ({exc})", HTTPStatus.CONFLICT)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
         finally:
             conn.close()
 
