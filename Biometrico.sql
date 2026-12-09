@@ -135,12 +135,13 @@ create table PUNTO_DE_ACCESO
 /*==============================================================*/
 create table REPORTE_MENSUAL
 (
-   NROREPORTE           int not null,
-   CIPERSONA            varchar(12),
+   NROREPORTE           int not null auto_increment,
+   PERIODO              varchar(20),
+   TIPO                 varchar(30),
    FECHAREPORTE         datetime,
    TOTALACCESOS         int,
-   OBSERVACIONESREPORTE varchar(200),
-   NOMBREPERSONAACCESO  varchar(50),
+   OBSERVACIONESREPORTE varchar(500),
+   NOMBREPERSONAACCESO  varchar(100),
    primary key (NROREPORTE)
 );
 
@@ -213,9 +214,6 @@ alter table PERSONA add constraint FK_RELATIONSHIP_6 foreign key (IDCARRERA)
 
 alter table PERSONA add constraint FK_RELATIONSHIP_7 foreign key (IDEXTENFACU)
       references EXTENSION_FACULTAD (IDEXTENFACU) on delete restrict on update restrict;
-
-alter table REPORTE_MENSUAL add constraint FK_REPORTE foreign key (CIPERSONA)
-      references PERSONA (CIPERSONA) on delete restrict on update restrict;
 
 -- === DATOS (INSERT) ===
 INSERT INTO AREA (IDAREA, NOMBREAREA, DESCAREA) VALUES ('AREA-001', 'CIENCIAS DE LA VIDA Y TECNOLOGIA', NULL);
