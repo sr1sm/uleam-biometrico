@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _SYNC_LOCK = threading.Lock()
+_TURSO_SYNCED_SHA = None
 IS_VERCEL = bool(os.environ.get("VERCEL"))
 TURSO_URL = os.environ.get("TURSO_DATABASE_URL", "").strip()
 TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
@@ -286,15 +287,22 @@ class TursoConnection:
 
 
 def _sync_turso(force=False) -> bool:
+    global _TURSO_SYNCED_SHA
     if not SQL_PATH.exists():
         return False
-    conn = TursoConnection(TURSO_URL, TURSO_TOKEN)
     raw_bytes = SQL_PATH.read_bytes()
     sha = hashlib.sha256(raw_bytes).hexdigest()
-    conn.execute("CREATE TABLE IF NOT EXISTS _META_SYNC (ID INTEGER PRIMARY KEY, SHA256 TEXT);")
-    conn.execute("CREATE TABLE IF NOT EXISTS _BIOMETRIC_FACES (CIPERSONA TEXT PRIMARY KEY, PHOTO_B64 TEXT, DESCRIPTOR TEXT);")
-    row = conn.execute("SELECT SHA256 FROM _META_SYNC WHERE ID=1").fetchone()
+    if not force and _TURSO_SYNCED_SHA == sha:
+        return False
+    conn = TursoConnection(TURSO_URL, TURSO_TOKEN)
+    res_list = conn._pipeline([
+        {"sql": "CREATE TABLE IF NOT EXISTS _META_SYNC (ID INTEGER PRIMARY KEY, SHA256 TEXT);"},
+        {"sql": "CREATE TABLE IF NOT EXISTS _BIOMETRIC_FACES (CIPERSONA TEXT PRIMARY KEY, PHOTO_B64 TEXT, DESCRIPTOR TEXT);"},
+        {"sql": "SELECT SHA256 FROM _META_SYNC WHERE ID=1"},
+    ])
+    row = res_list[2].fetchone()
     if not force and row and row[0] == sha:
+        _TURSO_SYNCED_SHA = sha
         return False
 
     sql_text = raw_bytes.decode("utf-8", errors="replace")
@@ -311,18 +319,22 @@ def _sync_turso(force=False) -> bool:
         stmts.append({"sql": ins})
     stmts.append({"sql": "INSERT OR REPLACE INTO _META_SYNC (ID, SHA256) VALUES (1, ?);", "args": [TursoConnection._encode_arg(sha)]})
     conn._pipeline(stmts)
+    _TURSO_SYNCED_SHA = sha
 
     # Seed initial bundled faces if _BIOMETRIC_FACES is empty
     cnt = conn.execute("SELECT COUNT(*) FROM _BIOMETRIC_FACES").fetchone()[0]
     if cnt == 0 and (WEB_DIR / "faces.json").exists():
         faces = json.loads((WEB_DIR / "faces.json").read_text(encoding="utf-8"))
+        face_stmts = []
         for ci, info in faces.items():
             fp = STATIC_DIR / "fotos" / f"{ci}.jpg"
             b64 = base64.b64encode(fp.read_bytes()).decode("ascii") if fp.is_file() else ""
-            conn.execute(
-                "INSERT OR REPLACE INTO _BIOMETRIC_FACES (CIPERSONA, PHOTO_B64, DESCRIPTOR) VALUES (?, ?, ?)",
-                (ci, b64, json.dumps(info.get("descriptor") or [])),
-            )
+            face_stmts.append({
+                "sql": "INSERT OR REPLACE INTO _BIOMETRIC_FACES (CIPERSONA, PHOTO_B64, DESCRIPTOR) VALUES (?, ?, ?)",
+                "args": [TursoConnection._encode_arg(ci), TursoConnection._encode_arg(b64), TursoConnection._encode_arg(json.dumps(info.get("descriptor") or []))],
+            })
+        if face_stmts:
+            conn._pipeline(face_stmts)
     return True
 
 
