@@ -80,22 +80,24 @@ function estadoBadge(nombre, idEstado) {
 }
 
 async function loadAll() {
-  const [schemaRes, catalogsRes, facesRes] = await Promise.all([
-    api("/api/schema"),
-    api("/api/catalogos"),
-    api("/api/faces"),
-  ]);
-  state.schema = schemaRes.tables || [];
-  state.catalogs = catalogsRes;
-  state.faces = facesRes || {};
-  document.getElementById("sidebar-table-count").textContent = `${state.schema.length} tablas · Sync automático`;
-  await Promise.all([loadDashboard(), loadPersonas(), loadBiometricos(), loadAccesos(), loadReportes()]);
+  const data = await api("/api/bootstrap");
+  state.catalogs = data.catalogos || {};
+  state.faces = data.faces || {};
+  state.personas = data.personas || [];
+  state.biometricos = data.biometricos || [];
+  state.accesos = data.accesos || [];
+  state.reportes = data.reportes || [];
+  document.getElementById("sidebar-table-count").textContent = `${data.table_count || 0} tablas · Sync automático`;
+  renderDashboard(data.dashboard);
+  renderPersonas();
+  renderBiometricos();
+  renderAccesos();
+  renderReportes();
   renderCatalogTabs();
   renderCatalogTable();
 }
 
-async function loadDashboard() {
-  const data = await api("/api/dashboard");
+function renderDashboard(data) {
   const c = data.counts;
   document.getElementById("dashboard-kpis").innerHTML = [
     { label: "Personas Registradas", value: c.personas, sub: `${c.credenciales} credenciales emitidas` },
@@ -143,12 +145,16 @@ async function loadDashboard() {
 
 async function loadPersonas(q = "") {
   state.personas = await api(`/api/personas?q=${encodeURIComponent(q)}`);
+  renderPersonas();
+}
+
+function renderPersonas() {
   document.getElementById("personas-count").textContent = `${state.personas.length} registros`;
   document.getElementById("tbody-personas").innerHTML = state.personas.map((p) => {
     const face = state.faces[p.CIPERSONA];
     const initials = `${(p.NOMBREPERSONA || "")[0] || ""}${(p.APELLIDOPERSONA || "")[0] || ""}`.toUpperCase() || "?";
     const avatarHtml = face?.photo
-      ? `<img src="${esc(face.photo)}?t=${Date.now()}" class="avatar" alt="Foto" />`
+      ? `<img src="${esc(face.photo)}" class="avatar" alt="Foto" />`
       : `<span class="avatar-empty">${esc(initials)}</span>`;
     return `
     <tr>
@@ -169,8 +175,7 @@ async function loadPersonas(q = "") {
   }).join("");
 }
 
-async function loadBiometricos() {
-  state.biometricos = await api("/api/biometricos");
+function renderBiometricos() {
   document.getElementById("tbody-biometricos").innerHTML = state.biometricos.map((b) => `
     <tr>
       <td><code>${esc(b.IDBIOMETRICO)}</code></td>
@@ -185,8 +190,7 @@ async function loadBiometricos() {
   `).join("");
 }
 
-async function loadAccesos() {
-  state.accesos = await api("/api/accesos");
+function renderAccesos() {
   document.getElementById("tbody-accesos").innerHTML = state.accesos.map((a) => `
     <tr>
       <td><code>${esc(a.CIPERSONA)}</code></td>
@@ -202,8 +206,7 @@ async function loadAccesos() {
   `).join("");
 }
 
-async function loadReportes() {
-  state.reportes = await api("/api/reportes");
+function renderReportes() {
   document.getElementById("tbody-reportes").innerHTML = state.reportes.map((r) => `
     <tr>
       <td><strong>#${esc(r.NROREPORTE)}</strong></td>
@@ -274,8 +277,10 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => switchView(btn.dataset.view));
 });
 
+let searchTimer = null;
 document.getElementById("search-personas").addEventListener("input", (e) => {
-  loadPersonas(e.target.value);
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadPersonas(e.target.value), 250);
 });
 
 document.getElementById("btn-primary-action").addEventListener("click", () => {
