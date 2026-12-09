@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus, cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -616,14 +617,7 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             queries["accesos"] = f"SELECT {', '.join(d_cols)} FROM DETALLESBIOMETRICO d {' '.join(d_joins)} ORDER BY d.rowid DESC"
 
         if "REPORTE_MENSUAL" in existing:
-            r_cols, r_joins = ["r.*"], []
-            if "PERSONA" in existing:
-                r_cols.extend(["p.NOMBREPERSONA", "p.APELLIDOPERSONA"])
-                r_joins.append("LEFT JOIN PERSONA p ON p.CIPERSONA = r.CIPERSONA")
-                if "CARRERA" in existing:
-                    r_cols.append("c.NOMBRECARRERA")
-                    r_joins.append("LEFT JOIN CARRERA c ON c.IDCARRERA = p.IDCARRERA")
-            queries["reportes"] = f"SELECT {', '.join(r_cols)} FROM REPORTE_MENSUAL r {' '.join(r_joins)} ORDER BY r.NROREPORTE DESC"
+            queries["reportes"] = "SELECT * FROM REPORTE_MENSUAL ORDER BY NROREPORTE DESC"
 
         for key, (tbl, pk) in CATALOG_CONFIG.items():
             if tbl not in existing:
@@ -705,7 +699,62 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             "faces": faces,
         }
 
+    def _ecuador_now(self):
+        return datetime.now(timezone(timedelta(hours=-5)))
+
+    def _generate_consolidated_report(self, conn, existing, tipo="MANUAL", obs_extra=""):
+        if "REPORTE_MENSUAL" not in existing:
+            return None
+        now = self._ecuador_now()
+        total_accesos = 0
+        personas_unicas = 0
+        puntos_txt = ""
+        if "DETALLESBIOMETRICO" in existing:
+            total_accesos = conn.execute("SELECT COUNT(*) FROM DETALLESBIOMETRICO").fetchone()[0]
+            personas_unicas = conn.execute("SELECT COUNT(DISTINCT CIPERSONA) FROM DETALLESBIOMETRICO").fetchone()[0]
+            if "PUNTO_DE_ACCESO" in existing:
+                top_pts = conn.execute(
+                    "SELECT COALESCE(pa.NOMBREPACCESO, d.IDPACCESO) AS PT, COUNT(*) AS C FROM DETALLESBIOMETRICO d LEFT JOIN PUNTO_DE_ACCESO pa ON pa.IDPACCESO = d.IDPACCESO GROUP BY PT ORDER BY C DESC LIMIT 3"
+                ).fetchall()
+                if top_pts:
+                    puntos_txt = " · Puntos: " + ", ".join(f"{r[0]} ({r[1]})" for r in top_pts)
+        periodo = now.strftime("%Y-%m")
+        fecha = now.strftime("%Y-%m-%d %H:%M:%S")
+        alcance = f"Todos ({personas_unicas} personas)"
+        obs = f"Consolidado {tipo.lower()}: {total_accesos} accesos de {personas_unicas} personas{puntos_txt}"
+        if obs_extra:
+            obs = f"{obs} | {obs_extra}"
+        conn.execute(
+            "INSERT INTO REPORTE_MENSUAL (PERIODO, TIPO, FECHAREPORTE, TOTALACCESOS, OBSERVACIONESREPORTE, NOMBREPERSONAACCESO) VALUES (?, ?, ?, ?, ?, ?)",
+            (periodo, tipo, fecha, total_accesos, obs[:500], alcance),
+        )
+        conn.commit()
+        with _SYNC_LOCK:
+            export_inserts_to_sql(conn)
+        return {"PERIODO": periodo, "TIPO": tipo, "TOTALACCESOS": total_accesos}
+
+    def _ensure_monthly_auto_report(self, conn, existing):
+        if "REPORTE_MENSUAL" not in existing:
+            return
+        now = self._ecuador_now()
+        if now.day != 1:
+            return
+        periodo = now.strftime("%Y-%m")
+        already = conn.execute(
+            "SELECT 1 FROM REPORTE_MENSUAL WHERE PERIODO=? AND TIPO='AUTOMATICO'", (periodo,)
+        ).fetchone()
+        if not already:
+            self._generate_consolidated_report(conn, existing, tipo="AUTOMATICO")
+
     def _handle_api_get(self, path, query):
+        if path == "/api/reportes/auto":
+            conn = get_connection()
+            try:
+                existing = {r[0].upper() for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\'")}
+                self._ensure_monthly_auto_report(conn, existing)
+                return self._send_json({"ok": True})
+            finally:
+                conn.close()
         if path == "/api/auth/me":
             user = _verify_session(self._get_session_token())
             if not user:
@@ -718,6 +767,7 @@ class BiometricoHandler(BaseHTTPRequestHandler):
             existing = {r[0].upper() for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\'")}
 
             if path == "/api/bootstrap":
+                self._ensure_monthly_auto_report(conn, existing)
                 return self._send_json(self._build_bootstrap(conn, existing))
 
             if path == "/api/schema":
@@ -787,7 +837,7 @@ class BiometricoHandler(BaseHTTPRequestHandler):
                 return self._send_json(_safe_query(conn, "SELECT d.*, p.NOMBREPERSONA, p.APELLIDOPERSONA, p.IDCREDENCIAL, tb.NOMBRETBIOMETRICO, eb.NOMBREESTADO, pa.NOMBREPACCESO FROM DETALLESBIOMETRICO d LEFT JOIN PERSONA p ON p.CIPERSONA = d.CIPERSONA LEFT JOIN BIOMETRICO b ON b.IDBIOMETRICO = d.IDBIOMETRICO LEFT JOIN TIPO_BIOMETRICO tb ON tb.IDTBIOMETRICO = b.IDTBIOMETRICO LEFT JOIN ESTADO_BIOMETRICO eb ON eb.IDESTADO = b.IDESTADO LEFT JOIN PUNTO_DE_ACCESO pa ON pa.IDPACCESO = d.IDPACCESO ORDER BY d.rowid DESC"))
 
             if path == "/api/reportes":
-                return self._send_json(_safe_query(conn, "SELECT r.*, p.NOMBREPERSONA, p.APELLIDOPERSONA, c.NOMBRECARRERA FROM REPORTE_MENSUAL r LEFT JOIN PERSONA p ON p.CIPERSONA = r.CIPERSONA LEFT JOIN CARRERA c ON c.IDCARRERA = p.IDCARRERA ORDER BY r.NROREPORTE DESC"))
+                return self._send_json(_safe_query(conn, "SELECT * FROM REPORTE_MENSUAL ORDER BY NROREPORTE DESC"))
 
             if path == "/api/faces":
                 if IS_TURSO:
@@ -883,6 +933,18 @@ class BiometricoHandler(BaseHTTPRequestHandler):
 
         if path == "/api/sync" and method == "POST":
             return self._send_json({"ok": True, "synced": sync_from_sql(force=True)})
+        if path == "/api/reportes/generar" and method == "POST":
+            try:
+                body = self._read_json()
+            except Exception:
+                body = {}
+            conn = get_connection()
+            try:
+                existing = {r[0].upper() for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\'")}
+                rep = self._generate_consolidated_report(conn, existing, tipo="MANUAL", obs_extra=str(body.get("OBSERVACIONESREPORTE", "")).strip())
+                return self._send_json({"ok": True, "reporte": rep}, HTTPStatus.CREATED)
+            finally:
+                conn.close()
         if path == "/api/faces" and method == "POST":
             try:
                 data = self._read_json()
