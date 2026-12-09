@@ -215,20 +215,23 @@
       <section id="view-reportes" class="view">
         <div class="card">
           <div class="toolbar">
-            <h3 style="margin:0;">Reportes Mensuales de Asistencia y Acceso</h3>
-            <button class="btn btn-secondary" id="btn-export-csv">Exportar CSV</button>
+            <h3 style="margin:0;">Reportes Mensuales Consolidados (Automático día 1 y Manual)</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-primary" id="btn-generar-reporte">Generar Reporte</button>
+              <button class="btn btn-secondary" id="btn-export-csv">Exportar CSV</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th>Nro. Reporte</th>
-                  <th>CI Persona</th>
-                  <th>Persona</th>
-                  <th>Carrera</th>
+                  <th>Período</th>
+                  <th>Tipo</th>
+                  <th>Alcance</th>
                   <th>Fecha Reporte</th>
                   <th>Total Accesos</th>
-                  <th>Observaciones</th>
+                  <th>Resumen / Observaciones</th>
                   <th>Acciones</th>
                 </tr>
               </thead>
