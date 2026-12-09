@@ -7,6 +7,7 @@
   "routes": [
     { "src": "/api/(.*)", "dest": "/api/index.py" },
     { "src": "/fotos/(.*)", "dest": "/api/index.py" },
+    { "src": "/favicon\\.ico", "dest": "/web/static/logo.jpg" },
     { "src": "/(styles\\.css|app\\.js|logo\\.jpg)", "dest": "/web/static/$1" },
     { "src": "/(.*)", "dest": "/web/static/index.html" }
   ]
