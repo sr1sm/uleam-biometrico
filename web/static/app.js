@@ -48,27 +48,6 @@ const SCHEMA_TABLES = [
   { name: "REPORTE_MENSUAL", cols: ["PK NROREPORTE", "FK CIPERSONA → DETALLESBIOMETRICO", "FECHAREPORTE", "TOTALACCESOS", "OBSERVACIONESREPORTE", "NOMBREPERSONAACCESO"] },
 ];
 
-const IS_CLOUD = !["127.0.0.1", "localhost"].includes(window.location.hostname);
-
-const cloudStore = {
-  getAdded: () => JSON.parse(localStorage.getItem("uleam_cloud_added_accesos") || "[]"),
-  setAdded: (arr) => localStorage.setItem("uleam_cloud_added_accesos", JSON.stringify(arr)),
-  getDeleted: () => new Set(JSON.parse(localStorage.getItem("uleam_cloud_deleted_accesos") || "[]").map(String)),
-  addDeleted: (id) => {
-    const s = cloudStore.getDeleted();
-    s.add(String(id));
-    localStorage.setItem("uleam_cloud_deleted_accesos", JSON.stringify([...s]));
-  },
-  mergeAccesos: (serverList) => {
-    if (!IS_CLOUD) return serverList;
-    const del = cloudStore.getDeleted();
-    const added = cloudStore.getAdded().filter((a) => !del.has(String(a.IDDETALLE)));
-    const seen = new Set(added.map((a) => `${a.CIPERSONA}|${a.FECHA}`));
-    const rest = (serverList || []).filter((a) => !del.has(String(a.IDDETALLE)) && !seen.has(`${a.CIPERSONA}|${a.FECHA}`));
-    return [...added, ...rest];
-  },
-};
-
 async function api(url, options = {}) {
   const res = await fetch(url, {
     headers: { "Content-Type": "application/json" },
@@ -148,9 +127,8 @@ async function loadDashboard() {
     </div>
   `).join("");
 
-  const mergedUltimos = cloudStore.mergeAccesos(data.ultimos_accesos);
-  document.getElementById("dashboard-ultimos-accesos").innerHTML = mergedUltimos.length
-    ? mergedUltimos.slice(0, 15).map((a) => `
+  document.getElementById("dashboard-ultimos-accesos").innerHTML = data.ultimos_accesos.length
+    ? data.ultimos_accesos.map((a) => `
       <tr>
         <td><code>${esc(a.CIPERSONA)}</code></td>
         <td>${esc(a.NOMBREPERSONA)} ${esc(a.APELLIDOPERSONA)}</td>
@@ -208,8 +186,7 @@ async function loadBiometricos() {
 }
 
 async function loadAccesos() {
-  const serverAccesos = await api("/api/accesos");
-  state.accesos = cloudStore.mergeAccesos(serverAccesos);
+  state.accesos = await api("/api/accesos");
   document.getElementById("tbody-accesos").innerHTML = state.accesos.map((a) => `
     <tr>
       <td><code>${esc(a.CIPERSONA)}</code></td>
@@ -325,21 +302,11 @@ document.getElementById("btn-export-csv").addEventListener("click", () => {
 
 window.deleteItem = async (url) => {
   if (!confirm("¿Seguro que deseas eliminar este registro?")) return;
-  if (IS_CLOUD && url.startsWith("/api/accesos/")) {
-    const id = decodeURIComponent(url.split("/api/accesos/")[1].split("?")[0]);
-    cloudStore.addDeleted(id);
-    cloudStore.setAdded(cloudStore.getAdded().filter((a) => String(a.IDDETALLE) !== String(id)));
-  }
   try {
     await api(url, { method: "DELETE" });
     toast("Registro eliminado");
     await loadAll();
   } catch (err) {
-    if (IS_CLOUD && url.startsWith("/api/accesos/")) {
-      toast("Registro eliminado");
-      await loadAll();
-      return;
-    }
     if (err.message.includes("FOREIGN KEY") || err.message.includes("referenciado")) {
       if (confirm("Este registro está vinculado a accesos, reportes u otras tablas.\n\n¿Deseas eliminar también sus registros relacionados?")) {
         try {
@@ -467,24 +434,6 @@ function openAccesoModal(existing = null) {
   ];
   openModal(isEdit ? "Editar Registro de Acceso" : "Nuevo Registro de Acceso", fields, existing || {}, async (data) => {
     await api("/api/accesos", { method: isEdit ? "PUT" : "POST", body: JSON.stringify(data) });
-    if (!isEdit && IS_CLOUD) {
-      const p = state.personas.find((x) => x.CIPERSONA === data.CIPERSONA);
-      const b = state.biometricos.find((x) => x.IDBIOMETRICO === data.IDBIOMETRICO);
-      const pa = (state.catalogs.punto_de_acceso || []).find((x) => x.IDPACCESO === data.IDPACCESO);
-      const added = cloudStore.getAdded();
-      added.unshift({
-        IDDETALLE: Date.now(),
-        CIPERSONA: data.CIPERSONA,
-        NOMBREPERSONA: p?.NOMBREPERSONA || "",
-        APELLIDOPERSONA: p?.APELLIDOPERSONA || "",
-        IDBIOMETRICO: data.IDBIOMETRICO,
-        NOMBRETBIOMETRICO: b?.NOMBRETBIOMETRICO || "",
-        IDPACCESO: data.IDPACCESO,
-        NOMBREPACCESO: pa?.NOMBREPACCESO || "",
-        FECHA: data.FECHA,
-      });
-      cloudStore.setAdded(added);
-    }
     toast(isEdit ? "Acceso actualizado" : "Acceso registrado");
   });
 }
@@ -742,39 +691,15 @@ async function openFaceCheckin() {
         statusEl.textContent = `Coincidencia: ${nombre} (${sim}%) — Registrando acceso...`;
 
         const now = localNow();
-        const bioId = document.getElementById("cam-bio").value || null;
-        const puntoId = document.getElementById("cam-punto").value || null;
-        const bioObj = state.biometricos.find((b) => b.IDBIOMETRICO === bioId);
-        const puntoObj = (state.catalogs.punto_de_acceso || []).find((p) => p.IDPACCESO === puntoId);
-        const newRec = {
-          IDDETALLE: Date.now(),
-          CIPERSONA: bestCi,
-          NOMBREPERSONA: persona?.NOMBREPERSONA || "",
-          APELLIDOPERSONA: persona?.APELLIDOPERSONA || "",
-          IDBIOMETRICO: bioId,
-          NOMBRETBIOMETRICO: bioObj?.NOMBRETBIOMETRICO || "",
-          IDPACCESO: puntoId,
-          NOMBREPACCESO: puntoObj?.NOMBREPACCESO || "",
-          FECHA: now,
-        };
-        if (IS_CLOUD) {
-          const added = cloudStore.getAdded();
-          added.unshift(newRec);
-          cloudStore.setAdded(added);
-        }
-        try {
-          await api("/api/accesos", {
-            method: "POST",
-            body: JSON.stringify({
-              CIPERSONA: bestCi,
-              IDBIOMETRICO: bioId,
-              IDPACCESO: puntoId,
-              FECHA: now,
-            }),
-          });
-        } catch (err) {
-          if (!IS_CLOUD) throw err;
-        }
+        await api("/api/accesos", {
+          method: "POST",
+          body: JSON.stringify({
+            CIPERSONA: bestCi,
+            IDBIOMETRICO: document.getElementById("cam-bio").value || null,
+            IDPACCESO: document.getElementById("cam-punto").value || null,
+            FECHA: now,
+          }),
+        });
         toast(`Acceso registrado automáticamente: ${nombre}`);
         setTimeout(async () => {
           stopCameraModal();
