@@ -542,7 +542,7 @@ class BiometricoHandler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", "public, max-age=300")
                 self.end_headers()
                 self.wfile.write(content)
                 return
@@ -570,6 +570,141 @@ class BiometricoHandler(BaseHTTPRequestHandler):
         cascade = urllib.parse.parse_qs(parsed.query).get("cascade", ["false"])[0].lower() == "true"
         self._handle_api_delete(parsed.path, cascade=cascade)
 
+    def _build_bootstrap(self, conn, existing):
+        queries = {}
+        if "PERSONA" in existing:
+            p_cols, p_joins = ["p.*"], []
+            for tbl, alias, col, fk in [
+                ("ROL", "r", "NOMBREROL", "IDROL"),
+                ("SEMESTRE", "s", "NOMBRESEMESTRE", "IDSEMESTRE"),
+                ("CARRERA", "c", "NOMBRECARRERA", "IDCARRERA"),
+                ("EXTENSION_FACULTAD", "ef", "NOMBREEXTENFACU", "IDEXTENFACU"),
+                ("CREDENCIAL_BIOMETRICA", "cb", "NOMBREPERSONAASIGNADA", "IDCREDENCIAL"),
+            ]:
+                if tbl in existing:
+                    p_cols.append(f"{alias}.{col}")
+                    p_joins.append(f"LEFT JOIN {tbl} {alias} ON {alias}.{fk} = p.{fk}")
+            queries["personas"] = f"SELECT {', '.join(p_cols)} FROM PERSONA p {' '.join(p_joins)} ORDER BY p.APELLIDOPERSONA, p.NOMBREPERSONA"
+
+        if "BIOMETRICO" in existing:
+            b_cols = ["b.*"]
+            b_joins = []
+            if "TIPO_BIOMETRICO" in existing:
+                b_cols.extend(["t.NOMBRETBIOMETRICO", "t.DESCTBIOMETRICO"])
+                b_joins.append("LEFT JOIN TIPO_BIOMETRICO t ON t.IDTBIOMETRICO = b.IDTBIOMETRICO")
+            if "ESTADO_BIOMETRICO" in existing:
+                b_cols.extend(["e.NOMBREESTADO", "e.DESCRIPCION AS DESCESTADO"])
+                b_joins.append("LEFT JOIN ESTADO_BIOMETRICO e ON e.IDESTADO = b.IDESTADO")
+            queries["biometricos"] = f"SELECT {', '.join(b_cols)} FROM BIOMETRICO b {' '.join(b_joins)} ORDER BY b.IDBIOMETRICO"
+
+        if "DETALLESBIOMETRICO" in existing:
+            d_cols, d_joins = ["d.*"], []
+            if "PERSONA" in existing:
+                d_cols.extend(["p.NOMBREPERSONA", "p.APELLIDOPERSONA"])
+                d_joins.append("LEFT JOIN PERSONA p ON p.CIPERSONA = d.CIPERSONA")
+            if "BIOMETRICO" in existing:
+                d_joins.append("LEFT JOIN BIOMETRICO b ON b.IDBIOMETRICO = d.IDBIOMETRICO")
+                if "TIPO_BIOMETRICO" in existing:
+                    d_cols.append("tb.NOMBRETBIOMETRICO")
+                    d_joins.append("LEFT JOIN TIPO_BIOMETRICO tb ON tb.IDTBIOMETRICO = b.IDTBIOMETRICO")
+                if "ESTADO_BIOMETRICO" in existing:
+                    d_cols.append("eb.NOMBREESTADO")
+                    d_joins.append("LEFT JOIN ESTADO_BIOMETRICO eb ON eb.IDESTADO = b.IDESTADO")
+            if "PUNTO_DE_ACCESO" in existing:
+                d_cols.append("pa.NOMBREPACCESO")
+                d_joins.append("LEFT JOIN PUNTO_DE_ACCESO pa ON pa.IDPACCESO = d.IDPACCESO")
+            queries["accesos"] = f"SELECT {', '.join(d_cols)} FROM DETALLESBIOMETRICO d {' '.join(d_joins)} ORDER BY d.rowid DESC"
+
+        if "REPORTE_MENSUAL" in existing:
+            r_cols, r_joins = ["r.*"], []
+            if "PERSONA" in existing:
+                r_cols.extend(["p.NOMBREPERSONA", "p.APELLIDOPERSONA"])
+                r_joins.append("LEFT JOIN PERSONA p ON p.CIPERSONA = r.CIPERSONA")
+                if "CARRERA" in existing:
+                    r_cols.append("c.NOMBRECARRERA")
+                    r_joins.append("LEFT JOIN CARRERA c ON c.IDCARRERA = p.IDCARRERA")
+            queries["reportes"] = f"SELECT {', '.join(r_cols)} FROM REPORTE_MENSUAL r {' '.join(r_joins)} ORDER BY r.NROREPORTE DESC"
+
+        for key, (tbl, pk) in CATALOG_CONFIG.items():
+            if tbl not in existing:
+                continue
+            if key == "carrera" and "AREA" in existing:
+                queries[f"cat:{key}"] = "SELECT c.*, a.NOMBREAREA FROM CARRERA c LEFT JOIN AREA a ON a.IDAREA = c.IDAREA ORDER BY c.IDCARRERA"
+            else:
+                queries[f"cat:{key}"] = f"SELECT * FROM {tbl} ORDER BY {pk}"
+
+        if IS_TURSO:
+            queries["faces_rows"] = "SELECT CIPERSONA, DESCRIPTOR FROM _BIOMETRIC_FACES"
+
+        keys = list(queries.keys())
+        results = {}
+        if IS_TURSO and keys:
+            cursors = conn._pipeline([{"sql": queries[k]} for k in keys])
+            for k, cur in zip(keys, cursors):
+                results[k] = rows_to_dicts(cur.fetchall())
+        else:
+            for k in keys:
+                results[k] = _safe_query(conn, queries[k])
+
+        personas = results.get("personas", [])
+        biometricos = results.get("biometricos", [])
+        accesos = results.get("accesos", [])
+        reportes = results.get("reportes", [])
+        catalogos = {k[4:]: v for k, v in results.items() if k.startswith("cat:")}
+
+        if IS_TURSO:
+            faces = {r["CIPERSONA"]: {"photo": f"/fotos/{r['CIPERSONA']}.jpg", "descriptor": json.loads(r.get("DESCRIPTOR") or "[]")} for r in results.get("faces_rows", [])}
+        else:
+            _ensure_runtime_files()
+            faces = json.loads(FACES_PATH.read_text(encoding="utf-8")) if FACES_PATH.exists() else {}
+
+        est_counts = {}
+        for b in biometricos:
+            est_counts[b.get("IDESTADO")] = est_counts.get(b.get("IDESTADO"), 0) + 1
+        por_estado = [
+            {"IDESTADO": e["IDESTADO"], "NOMBREESTADO": e["NOMBREESTADO"], "TOTAL": est_counts.get(e["IDESTADO"], 0)}
+            for e in catalogos.get("estado_biometrico", [])
+        ]
+
+        tip_counts = {}
+        for b in biometricos:
+            tip_counts[b.get("IDTBIOMETRICO")] = tip_counts.get(b.get("IDTBIOMETRICO"), 0) + 1
+        por_tipo = sorted(
+            [
+                {"IDTBIOMETRICO": t["IDTBIOMETRICO"], "NOMBRETBIOMETRICO": t["NOMBRETBIOMETRICO"], "TOTAL": tip_counts.get(t["IDTBIOMETRICO"], 0)}
+                for t in catalogos.get("tipo_biometrico", [])
+            ],
+            key=lambda x: x["TOTAL"],
+            reverse=True,
+        )
+
+        dashboard = {
+            "counts": {
+                "personas": len(personas),
+                "biometricos": len(biometricos),
+                "biometricos_activos": sum(1 for b in biometricos if b.get("IDESTADO") == 1),
+                "puntos_acceso": len(catalogos.get("punto_de_acceso", [])),
+                "detalles": len(accesos),
+                "reportes": len(reportes),
+                "credenciales": len(catalogos.get("credencial_biometrica", [])),
+                "carreras": len(catalogos.get("carrera", [])),
+            },
+            "por_estado": por_estado,
+            "por_tipo": por_tipo,
+            "ultimos_accesos": accesos[:8],
+        }
+
+        return {
+            "table_count": len(existing),
+            "dashboard": dashboard,
+            "personas": personas,
+            "biometricos": biometricos,
+            "accesos": accesos,
+            "reportes": reportes,
+            "catalogos": catalogos,
+            "faces": faces,
+        }
+
     def _handle_api_get(self, path, query):
         if path == "/api/auth/me":
             user = _verify_session(self._get_session_token())
@@ -581,6 +716,9 @@ class BiometricoHandler(BaseHTTPRequestHandler):
         conn = get_connection()
         try:
             existing = {r[0].upper() for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\'")}
+
+            if path == "/api/bootstrap":
+                return self._send_json(self._build_bootstrap(conn, existing))
 
             if path == "/api/schema":
                 tables = []
