@@ -79,8 +79,13 @@ function estadoBadge(nombre, idEstado) {
   return `<span class="badge ${cls}">${esc(nombre || "Sin estado")}</span>`;
 }
 
-async function loadAll() {
+let lastBootstrapSig = "";
+
+async function loadAll(silent = false) {
   const data = await api("/api/bootstrap");
+  const sig = JSON.stringify([data.accesos, data.personas, data.biometricos, data.reportes, data.catalogos]);
+  if (silent && sig === lastBootstrapSig) return;
+  lastBootstrapSig = sig;
   state.catalogs = data.catalogos || {};
   state.faces = data.faces || {};
   state.personas = data.personas || [];
@@ -769,3 +774,20 @@ document.getElementById("btn-topbar-logout").addEventListener("click", doLogout)
 api("/api/auth/me")
   .then((res) => showApp(res.user))
   .catch(() => showLogin());
+
+// Actualización automática en tiempo real cada 3 segundos
+let liveBusy = false;
+setInterval(async () => {
+  if (liveBusy || document.visibilityState !== "visible") return;
+  if (document.getElementById("app-shell").classList.contains("hidden")) return;
+  if (!document.getElementById("modal-backdrop").classList.contains("hidden")) return;
+  if (!document.getElementById("cam-backdrop").classList.contains("hidden")) return;
+  liveBusy = true;
+  try {
+    await loadAll(true);
+  } catch {
+    // ignorar errores transitorios de red en segundo plano
+  } finally {
+    liveBusy = false;
+  }
+}, 3000);
